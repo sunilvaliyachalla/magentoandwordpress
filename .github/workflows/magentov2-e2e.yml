@@ -59,3 +59,133 @@ jobs:
           name: playwright-report
           path: Magentov2/e2e/playwright-report/
           retention-days: 14
+
+  real-magento:
+    name: Real Mage-OS backend (function + UI tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: magento
+          MYSQL_USER: magento
+          MYSQL_PASSWORD: magento
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s --health-timeout=5s --health-retries=30
+      opensearch:
+        image: opensearchproject/opensearch:2.19.1
+        env:
+          discovery.type: single-node
+          DISABLE_SECURITY_PLUGIN: "true"
+          DISABLE_INSTALL_DEMO_CONFIG: "true"
+          OPENSEARCH_JAVA_OPTS: "-Xms1g -Xmx1g"
+        ports: ["9200:9200"]
+        options: >-
+          --health-cmd="curl -fs http://localhost:9200/_cluster/health"
+          --health-interval=10s --health-timeout=5s --health-retries=30
+    env:
+      MAGEOS_DIR: /tmp/mageos
+      MAGENTO_URL: http://127.0.0.1:8090
+      # Throwaway admin for this CI-only store; it exists only inside this job.
+      MAGENTO_ADMIN_PASSWORD: Admin123!
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: bcmath, ctype, curl, dom, ftp, gd, hash, iconv, intl, mbstring, openssl, pdo_mysql, simplexml, soap, sockets, sodium, xsl, zip
+          ini-values: memory_limit=-1
+          tools: composer:v2
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/composer
+          key: mageos-composer-${{ runner.os }}-v1
+
+      - name: Allow Magento to create MySQL triggers
+        run: mysql -h 127.0.0.1 -uroot -proot -e "SET GLOBAL log_bin_trust_function_creators = 1;"
+
+      - name: Download Mage-OS (no access keys needed)
+        run: composer create-project --no-interaction --no-progress --repository-url=https://repo.mage-os.org/ mage-os/project-community-edition "$MAGEOS_DIR"
+
+      - name: Install Mage-OS with the Magentov2 module
+        working-directory: /tmp/mageos
+        run: |
+          php bin/magento setup:install \
+            --base-url="$MAGENTO_URL/" --backend-frontname=admin \
+            --db-host=127.0.0.1 --db-name=magento --db-user=magento --db-password=magento \
+            --admin-firstname=Store --admin-lastname=Admin --admin-email=admin@example.com \
+            --admin-user=admin --admin-password="$MAGENTO_ADMIN_PASSWORD" \
+            --language=en_US --currency=USD --timezone=UTC --use-rewrites=1 \
+            --search-engine=opensearch --opensearch-host=127.0.0.1 --opensearch-port=9200 \
+            --opensearch-index-prefix=magento2 --opensearch-enable-auth=0
+          cp -R "$GITHUB_WORKSPACE/Magentov2/backend/modules/." app/code/
+          php bin/magento module:disable MageOS_PasskeyAuth Magento_TwoFactorAuth || php bin/magento module:disable Magento_TwoFactorAuth
+          php bin/magento module:enable Magentov2_Headless
+          php bin/magento setup:upgrade
+          php bin/magento config:set cataloginventory/options/show_out_of_stock 1
+          php bin/magento config:set oauth/consumer/enable_integration_as_bearer 1
+
+      - name: Start Magento
+        working-directory: /tmp/mageos
+        run: |
+          PHP_CLI_SERVER_WORKERS=8 nohup php -S 127.0.0.1:8090 -t pub phpserver/router.php > /tmp/php-server.log 2>&1 &
+          sleep 3
+          curl -fsS -X POST "$MAGENTO_URL/graphql" -H 'Content-Type: application/json' \
+            -d '{"query":"{ storeConfig { store_name } }"}'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Magentov2/package-lock.json
+
+      - name: Install dependencies
+        working-directory: Magentov2
+        run: npm ci
+
+      - name: Seed sample catalog, customer and order
+        working-directory: Magentov2/e2e
+        run: |
+          # The first pass saves products; the order needs the index, so reindex and run again.
+          node real-magento/seed.mjs || true
+          (cd "$MAGEOS_DIR" && php bin/magento indexer:reindex)
+          node real-magento/seed.mjs
+          (cd "$MAGEOS_DIR" && php bin/magento indexer:reindex && php bin/magento cache:flush)
+
+      - name: Function tests on real Mage-OS
+        working-directory: Magentov2
+        run: npm run test:real -w @magentov2/e2e
+
+      - name: Install Playwright Chromium
+        working-directory: Magentov2
+        run: npx playwright install --with-deps chromium
+
+      - name: UI tests with video on real Mage-OS
+        working-directory: Magentov2
+        run: npm run test:e2e
+
+      - name: Collect Magento logs
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p Magentov2/e2e/magento-logs
+          cp /tmp/php-server.log Magentov2/e2e/magento-logs/ 2>/dev/null || true
+          cp -R "$MAGEOS_DIR/var/log/." Magentov2/e2e/magento-logs/ 2>/dev/null || true
+
+      - name: Upload videos, screenshots and reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-mageos-videos-and-reports
+          path: |
+            Magentov2/e2e/test-results/
+            Magentov2/e2e/playwright-report/
+            Magentov2/e2e/test-results-real/
+            Magentov2/e2e/playwright-report-real/
+            Magentov2/e2e/magento-logs/
+          retention-days: 14

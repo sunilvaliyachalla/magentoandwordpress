@@ -8,9 +8,10 @@ function signInForm(page: Page) {
 }
 
 test.describe('Customer storefront', () => {
-  // Every test starts from the same mock Magento data.
+  // Against the mock, every test starts from the same data. A real Magento
+  // (MAGENTO_URL) keeps its data; the tests are written to work on both.
   test.beforeEach(async ({ request }) => {
-    await request.post('http://localhost:9911/__reset');
+    if (!process.env.MAGENTO_URL) await request.post('http://localhost:9911/__reset');
   });
 
   test('home page lists products and categories from GraphQL', async ({ page }) => {
@@ -91,7 +92,7 @@ test.describe('Customer storefront', () => {
     await form.getByRole('button', { name: 'Sign in' }).click();
 
     await expect(page.getByRole('heading', { name: 'Hello, Jane' })).toBeVisible();
-    await expect(page.getByText('#000000101')).toBeVisible();
+    await expect(page.getByRole('cell', { name: /^#\d+$/ }).first()).toBeVisible();
 
     await page.getByRole('link', { name: 'Cart', exact: true }).click();
     await expect(page.getByText('Didi Sport Watch')).toBeVisible();

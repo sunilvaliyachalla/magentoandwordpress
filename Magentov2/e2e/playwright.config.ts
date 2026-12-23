@@ -1,11 +1,17 @@
 import { defineConfig, devices } from '@playwright/test';
 
 /**
- * UI tests for both React apps. They run against mock-magento/server.mjs, an
- * in-memory stand-in for Magento, so they need no Docker. Every test records a
- * video and a final screenshot into test-results/.
+ * UI tests for both React apps. Every test records a video and a final
+ * screenshot into test-results/.
+ *
+ * - By default they run against mock-magento/server.mjs, an in-memory stand-in
+ *   for Magento, so they need no Docker.
+ * - With MAGENTO_URL set they run against that real Magento / Mage-OS instead
+ *   (seed it first with real-magento/seed.mjs).
  */
+const REAL_MAGENTO = process.env.MAGENTO_URL?.replace(/\/$/, '');
 const MOCK = 'http://localhost:9911';
+const MAGENTO = REAL_MAGENTO ?? MOCK;
 const BFF = 'http://localhost:4400';
 const STOREFRONT = 'http://localhost:3300';
 const ERP = 'http://localhost:5199';
@@ -34,18 +40,22 @@ export default defineConfig({
     { name: 'erp', testMatch: /erp\.spec\.ts/, use: { baseURL: ERP } },
   ],
   webServer: [
-    {
-      name: 'mock-magento',
-      command: 'node mock-magento/server.mjs',
-      url: `${MOCK}/health`,
-      reuseExistingServer: reuse,
-    },
+    ...(REAL_MAGENTO
+      ? []
+      : [
+          {
+            name: 'mock-magento',
+            command: 'node mock-magento/server.mjs',
+            url: `${MOCK}/health`,
+            reuseExistingServer: reuse,
+          },
+        ]),
     {
       name: 'erp-bff',
       command: 'npx tsx src/server.ts',
       cwd: '../apps/erp-bff',
       url: `${BFF}/bff/health`,
-      env: { PORT: '4400', MAGENTO_BASE_URL: MOCK, ERP_ORIGIN: ERP },
+      env: { PORT: '4400', MAGENTO_BASE_URL: MAGENTO, ERP_ORIGIN: ERP },
       reuseExistingServer: reuse,
     },
     {
@@ -54,7 +64,7 @@ export default defineConfig({
       cwd: '../apps/storefront',
       url: STOREFRONT,
       timeout: 240_000,
-      env: { MAGENTO_GRAPHQL_URL: `${MOCK}/graphql`, NEXT_TELEMETRY_DISABLED: '1' },
+      env: { MAGENTO_GRAPHQL_URL: `${MAGENTO}/graphql`, NEXT_TELEMETRY_DISABLED: '1' },
       reuseExistingServer: reuse,
     },
     {
