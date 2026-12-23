@@ -7,6 +7,7 @@
     "node": ">=22"
   },
   "workspaces": [
+    "e2e",
     "apps/*",
     "packages/*"
   ],
@@ -18,7 +19,8 @@
     "typecheck": "turbo run typecheck",
     "backend:setup": "bash backend/bin/setup",
     "backend:up": "docker compose -f backend/docker-compose.yml up -d",
-    "backend:down": "docker compose -f backend/docker-compose.yml down"
+    "backend:down": "docker compose -f backend/docker-compose.yml down",
+    "test:e2e": "npm run test:e2e -w @magentov2/e2e"
   },
   "devDependencies": {
     "turbo": "^2.11.17",

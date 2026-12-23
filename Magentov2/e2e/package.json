@@ -1,0 +1,15 @@
+{
+  "name": "@magentov2/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Playwright UI tests for the storefront and ERP, run against a mock Magento",
+  "scripts": {
+    "test:e2e": "playwright test",
+    "test:e2e:report": "playwright show-report",
+    "mock": "node mock-magento/server.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
+  }
+}
