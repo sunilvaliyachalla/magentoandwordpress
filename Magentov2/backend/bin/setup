@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# One-shot Magento 2 install for the Magentov2 Docker stack.
+# Safe to re-run: steps that are already done are skipped.
+set -euo pipefail
+
+BACKEND_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$BACKEND_DIR"
+
+log()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+fail() { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
+
+command -v docker >/dev/null || fail "Docker is not installed."
+docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is required (docker compose ...)."
+
+if [[ ! -f .env ]]; then
+  cp .env.example .env
+  log "Created backend/.env from .env.example. Review it (admin password!) and re-run if needed."
+fi
+set -a
+# shellcheck disable=SC1091
+source .env
+set +a
+
+DIST="${MAGENTO_DISTRIBUTION:-magento}"
+COMPOSER_AUTH_JSON=""
+if [[ "$DIST" == "magento" ]]; then
+  [[ -f auth.json ]] || fail "backend/auth.json is missing.
+  Magento Open Source installs from repo.magento.com, which needs free access keys:
+    1. Sign in at https://commercemarketplace.adobe.com/ (free Adobe account)
+    2. My Profile > Access Keys > Create a new access key
+    3. cp auth.json.example auth.json and paste the Public key (username) and Private key (password)
+  Or set MAGENTO_DISTRIBUTION=mageos in .env to install Mage-OS, which needs no keys."
+  COMPOSER_AUTH_JSON="$(tr -d '\n' < auth.json)"
+elif [[ "$DIST" != "mageos" ]]; then
+  fail "MAGENTO_DISTRIBUTION must be 'magento' or 'mageos' (got '$DIST')."
+fi
+
+dc()    { docker compose "$@"; }
+php_x() { dc exec -T -u www-data -e COMPOSER_AUTH="$COMPOSER_AUTH_JSON" php "$@"; }
+mage()  { php_x php bin/magento "$@"; }
+
+mkdir -p src
+
+log "Building the PHP image (PHP ${PHP_VERSION:-8.3})"
+dc build php
+
+log "Starting MySQL, OpenSearch, Valkey and RabbitMQ"
+dc up -d --wait db opensearch valkey rabbitmq
+dc up -d php
+
+if [[ ! -f src/bin/magento ]]; then
+  if [[ -n "$(ls -A src)" ]]; then
+    fail "backend/src is not empty but has no Magento in it. Empty it and re-run."
+  fi
+  if [[ "$DIST" == "magento" ]]; then
+    log "Downloading Magento Open Source ${MAGENTO_VERSION} from repo.magento.com"
+    php_x composer create-project --no-interaction \
+      --repository-url=https://repo.magento.com/ \
+      "magento/project-community-edition=${MAGENTO_VERSION}" .
+  else
+    log "Downloading Mage-OS ${MAGEOS_VERSION:-latest} from repo.mage-os.org"
+    php_x composer create-project --no-interaction \
+      --repository-url=https://repo.mage-os.org/ \
+      "mage-os/project-community-edition${MAGEOS_VERSION:+=$MAGEOS_VERSION}" .
+  fi
+else
+  log "Magento code already in backend/src, skipping download"
+fi
+
+log "Copying custom modules (Magentov2_Headless) into app/code"
+php_x sh -c 'mkdir -p app/code && cp -R /opt/magentov2-modules/. app/code/'
+
+if [[ ! -f src/app/etc/env.php ]]; then
+  log "Running setup:install"
+  mage setup:install \
+    --base-url="${MAGENTO_BASE_URL}" \
+    --backend-frontname="${MAGENTO_ADMIN_FRONTNAME:-admin}" \
+    --db-host=db \
+    --db-name="${MYSQL_DATABASE}" \
+    --db-user="${MYSQL_USER}" \
+    --db-password="${MYSQL_PASSWORD}" \
+    --admin-firstname="${MAGENTO_ADMIN_FIRSTNAME}" \
+    --admin-lastname="${MAGENTO_ADMIN_LASTNAME}" \
+    --admin-email="${MAGENTO_ADMIN_EMAIL}" \
+    --admin-user="${MAGENTO_ADMIN_USER}" \
+    --admin-password="${MAGENTO_ADMIN_PASSWORD}" \
+    --language=en_US --currency=USD --timezone=UTC --use-rewrites=1 \
+    --search-engine=opensearch \
+    --opensearch-host=opensearch --opensearch-port=9200 \
+    --opensearch-index-prefix=magento2 --opensearch-enable-auth=0 \
+    --session-save=redis \
+    --session-save-redis-host=valkey --session-save-redis-db=2 \
+    --cache-backend=redis \
+    --cache-backend-redis-server=valkey --cache-backend-redis-db=0 \
+    --page-cache=redis \
+    --page-cache-redis-server=valkey --page-cache-redis-db=1 \
+    --amqp-host=rabbitmq --amqp-port=5672 \
+    --amqp-user="${RABBITMQ_USER}" --amqp-password="${RABBITMQ_PASSWORD}" \
+    --amqp-virtualhost=/ \
+    --http-cache-hosts=varnish:80
+else
+  log "Magento already installed (app/etc/env.php exists), skipping setup:install"
+fi
+
+if [[ "${MAGENTO_DISABLE_2FA:-0}" == "1" ]]; then
+  log "Disabling admin 2FA (local development only)"
+  mage module:disable Magento_AdminAdobeImsTwoFactorAuth || true
+  mage module:disable Magento_TwoFactorAuth || true
+fi
+
+log "Enabling Magentov2_Headless and upgrading"
+mage module:enable Magentov2_Headless
+mage setup:upgrade
+
+if [[ "${MAGENTO_SAMPLE_DATA:-0}" == "1" ]]; then
+  log "Installing Luma sample data"
+  mage sampledata:deploy
+  mage setup:upgrade
+fi
+
+log "Configuring Varnish full-page cache and API settings"
+mage config:set system/full_page_cache/caching_application 2
+mage config:set system/full_page_cache/varnish/backend_host nginx
+mage config:set system/full_page_cache/varnish/backend_port 8080
+mage config:set system/full_page_cache/varnish/access_list 172.28.0.10
+# Lets Integration access tokens be used as Bearer tokens (server-to-server).
+mage config:set oauth/consumer/enable_integration_as_bearer 1
+
+log "Setting ${MAGENTO_MODE:-developer} mode"
+mage deploy:mode:set "${MAGENTO_MODE:-developer}"
+
+log "Generating the Varnish VCL"
+mage varnish:vcl:generate --export-version=7 \
+  --backend-host=nginx --backend-port=8080 \
+  --access-list=172.28.0.10 \
+  --output-file=var/magentov2.vcl
+# The docroot is pub/, so the health check lives at /health_check.php.
+sed 's#/pub/health_check.php#/health_check.php#' src/var/magentov2.vcl > docker/varnish/default.vcl
+
+log "Reindexing and flushing caches"
+mage indexer:reindex
+mage cache:flush
+
+log "Starting nginx, Varnish and cron"
+dc up -d nginx varnish cron
+dc restart varnish
+
+cat <<EOF
+
+Magento is ready.
+  Storefront (via Varnish): ${MAGENTO_BASE_URL}
+  GraphQL:                  ${MAGENTO_BASE_URL}graphql
+  REST:                     ${MAGENTO_BASE_URL}rest/V1/
+  Admin:                    ${MAGENTO_BASE_URL}${MAGENTO_ADMIN_FRONTNAME:-admin}
+  Admin user:               ${MAGENTO_ADMIN_USER}
+  RabbitMQ UI:              http://localhost:15672
+
+Next: start the React apps from Magentov2/ with "npm install && npm run dev".
+EOF

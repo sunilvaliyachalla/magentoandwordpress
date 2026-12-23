@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Run Composer inside the PHP container: bin/composer require vendor/package
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+AUTH=""
+[[ -f auth.json ]] && AUTH="$(tr -d '\n' < auth.json)"
+exec docker compose exec -u www-data -e COMPOSER_AUTH="$AUTH" php composer "$@"

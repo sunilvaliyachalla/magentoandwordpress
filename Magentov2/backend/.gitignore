@@ -1,0 +1,4 @@
+# Magento code is downloaded by bin/setup, not committed
+/src/
+.env
+auth.json

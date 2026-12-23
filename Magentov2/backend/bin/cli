@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Open a shell (or run a command) in the PHP container: bin/cli, bin/cli ls var/log
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+if [[ $# -eq 0 ]]; then set -- bash; fi
+exec docker compose exec -u www-data php "$@"

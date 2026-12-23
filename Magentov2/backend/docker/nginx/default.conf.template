@@ -1,0 +1,44 @@
+# Rendered by the nginx image's envsubst step into /etc/nginx/conf.d/default.conf.
+# Only ${MAGENTO_CORS_ORIGINS_REGEX} and ${MAGENTO_MODE} are replaced; nginx's
+# own $variables are left alone.
+
+upstream fastcgi_backend {
+    server php:9000;
+}
+
+# Browser origins allowed to call /graphql and /rest (see .env).
+map $http_origin $magentov2_cors_origin {
+    default "";
+    "~${MAGENTO_CORS_ORIGINS_REGEX}" $http_origin;
+}
+
+# Basic API rate limit per client IP.
+limit_req_zone $binary_remote_addr zone=magento_api:10m rate=20r/s;
+
+server {
+    listen 8080;
+    server_name _;
+
+    set $MAGE_ROOT /var/www/html;
+    set $MAGE_MODE ${MAGENTO_MODE};
+
+    # API endpoints: CORS allow-list and rate limiting, then Magento's router.
+    location ~ ^/(graphql|rest)(/|$) {
+        limit_req zone=magento_api burst=40 nodelay;
+
+        add_header Access-Control-Allow-Origin $magentov2_cors_origin always;
+        add_header Access-Control-Allow-Credentials "true" always;
+        add_header Access-Control-Allow-Methods "GET, POST, PUT, DELETE, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "Authorization, Content-Type, Store, Content-Currency, X-Requested-With" always;
+        add_header Vary "Origin" always;
+
+        if ($request_method = OPTIONS) {
+            return 204;
+        }
+
+        try_files $uri $uri/ /index.php$is_args$args;
+    }
+
+    # Magento ships this file in the project root after install.
+    include /var/www/html/nginx.conf.sample;
+}
