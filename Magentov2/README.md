@@ -98,6 +98,27 @@ Or one at a time: `npm run dev:storefront`, `npm run dev:erp`. Production builds
 
 Log in to the ERP with a Magento admin user. What each user can do follows their Magento admin role (System > Permissions > User Roles), so create limited roles for warehouse or support staff.
 
+## Tests
+
+Two Playwright suites live in `e2e/`.
+
+| Suite | Command | Backend | Browser | What it covers |
+| --- | --- | --- | --- | --- |
+| UI tests | `npm run test:e2e` | `e2e/mock-magento` (in-memory stand-in, no Docker) | Chromium, with a video and screenshot per test | 8 storefront and 7 ERP click-through tests |
+| Real-backend checks | `npm run test:real -w @magentov2/e2e` | A real Magento or Mage-OS you point it at | None (HTTP only) | The storefront's GraphQL documents, rendered pages, and every ERP BFF endpoint |
+
+UI tests: run `npx playwright install chromium` once, then `npm run test:e2e`. Videos and screenshots land in `e2e/test-results/`, the HTML report in `e2e/playwright-report/`. GitHub Actions runs them on every pull request and uploads both as artifacts.
+
+Real-backend checks, after `backend/bin/setup`:
+
+```bash
+cd Magentov2/e2e
+MAGENTO_URL=http://localhost:8080 MAGENTO_ADMIN_PASSWORD=your-admin-password npm run seed:real   # sample catalog, customer, order
+MAGENTO_URL=http://localhost:8080 MAGENTO_ADMIN_PASSWORD=your-admin-password npm run test:real
+```
+
+They change data (prices, stock, new orders), so run them on a development store only.
+
 ## What you need to supply
 
 - **repo.magento.com access keys** (only for `MAGENTO_DISTRIBUTION=magento`): sign in at https://commercemarketplace.adobe.com/ with a free Adobe account, open *My Profile > Access Keys*, create a key, and put the public key as `username` and the private key as `password` in `backend/auth.json`. This file is git-ignored; never commit it.

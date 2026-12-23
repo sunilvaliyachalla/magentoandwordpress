@@ -7,7 +7,9 @@
   "scripts": {
     "test:e2e": "playwright test",
     "test:e2e:report": "playwright show-report",
-    "mock": "node mock-magento/server.mjs"
+    "mock": "node mock-magento/server.mjs",
+    "test:real": "playwright test -c playwright.real.config.ts",
+    "seed:real": "node real-magento/seed.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1"

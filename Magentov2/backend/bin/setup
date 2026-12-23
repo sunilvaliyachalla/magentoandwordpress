@@ -104,6 +104,8 @@ fi
 
 if [[ "${MAGENTO_DISABLE_2FA:-0}" == "1" ]]; then
   log "Disabling admin 2FA (local development only)"
+  # Mage-OS adds MageOS_PasskeyAuth, which depends on Magento_TwoFactorAuth.
+  mage module:disable MageOS_PasskeyAuth || true
   mage module:disable Magento_AdminAdobeImsTwoFactorAuth || true
   mage module:disable Magento_TwoFactorAuth || true
 fi
