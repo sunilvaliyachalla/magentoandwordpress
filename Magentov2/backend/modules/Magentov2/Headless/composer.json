@@ -1,0 +1,13 @@
+{
+    "name": "magentov2/module-headless",
+    "description": "GraphQL limits and headless defaults for the Magentov2 storefront and ERP",
+    "type": "magento2-module",
+    "license": "proprietary",
+    "require": {
+        "php": ">=8.3"
+    },
+    "autoload": {
+        "files": ["registration.php"],
+        "psr-4": { "Magentov2\\Headless\\": "" }
+    }
+}

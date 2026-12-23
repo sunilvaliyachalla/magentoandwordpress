@@ -1,0 +1,11 @@
+node_modules/
+.turbo/
+.next/
+dist/
+*.tsbuildinfo
+.env
+.env.local
+.env.*.local
+npm-debug.log*
+.DS_Store
+next-env.d.ts

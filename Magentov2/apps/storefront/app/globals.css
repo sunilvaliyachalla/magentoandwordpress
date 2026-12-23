@@ -1,0 +1,9 @@
+@import "tailwindcss";
+
+:root {
+  --brand: #1f4fd8;
+}
+
+body {
+  @apply bg-neutral-50 text-neutral-900 antialiased;
+}

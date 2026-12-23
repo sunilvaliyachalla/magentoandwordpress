@@ -1,0 +1,29 @@
+{
+  "name": "magentov2",
+  "private": true,
+  "description": "Magento 2 backend with a Next.js storefront and a React + Vite ERP portal",
+  "packageManager": "npm@10.9.9",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "e2e",
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "turbo run dev",
+    "dev:storefront": "turbo run dev --filter=@magentov2/storefront",
+    "dev:erp": "turbo run dev --filter=@magentov2/erp-admin --filter=@magentov2/erp-bff",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "backend:setup": "bash backend/bin/setup",
+    "backend:up": "docker compose -f backend/docker-compose.yml up -d",
+    "backend:down": "docker compose -f backend/docker-compose.yml down",
+    "test:e2e": "npm run test:e2e -w @magentov2/e2e"
+  },
+  "devDependencies": {
+    "turbo": "^2.11.17",
+    "typescript": "^7.1.2"
+  }
+}

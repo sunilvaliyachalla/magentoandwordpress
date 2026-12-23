@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Run bin/magento inside the PHP container: bin/magento cache:flush
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+exec docker compose exec -u www-data php php bin/magento "$@"

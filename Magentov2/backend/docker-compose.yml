@@ -1,0 +1,171 @@
+# Magento 2 backend for the Magentov2 monorepo.
+# Versions follow Adobe's supported matrix for Magento Open Source 2.4.8.
+# Usage: see ../README.md and backend/README.md (bin/setup does everything).
+
+name: ${COMPOSE_PROJECT_NAME:-magentov2}
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  php:
+    <<: *restart
+    build:
+      context: ./docker/php
+      args:
+        PHP_VERSION: ${PHP_VERSION:-8.3}
+        HOST_UID: ${HOST_UID:-1000}
+        HOST_GID: ${HOST_GID:-1000}
+    image: magentov2/php:${PHP_VERSION:-8.3}
+    working_dir: /var/www/html
+    volumes:
+      - ./src:/var/www/html
+      - ./modules:/opt/magentov2-modules:ro
+      - composer-cache:/var/www/.composer/cache
+    environment:
+      MAGE_MODE: ${MAGENTO_MODE:-developer}
+      COMPOSER_MEMORY_LIMIT: "-1"
+    depends_on:
+      db:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      valkey:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      magento:
+        # Fixed address so Varnish can allow PURGE requests from PHP only.
+        ipv4_address: 172.28.0.10
+
+  nginx:
+    <<: *restart
+    image: nginx:1.28-alpine
+    ports:
+      - "${MAGENTO_NGINX_PORT:-8081}:8080"
+    volumes:
+      - ./src:/var/www/html:ro
+      - ./docker/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    environment:
+      MAGENTO_CORS_ORIGINS_REGEX: ${MAGENTO_CORS_ORIGINS_REGEX:-^https?://localhost(:[0-9]+)?$}
+      MAGENTO_MODE: ${MAGENTO_MODE:-developer}
+    depends_on:
+      - php
+    networks: [magento]
+
+  varnish:
+    <<: *restart
+    image: varnish:7.7
+    ports:
+      - "${MAGENTO_HTTP_PORT:-8080}:80"
+    volumes:
+      # bin/setup replaces default.vcl with the VCL Magento generates.
+      - ./docker/varnish/default.vcl:/etc/varnish/default.vcl:ro
+    environment:
+      VARNISH_SIZE: 512M
+    tmpfs:
+      - /var/lib/varnish/varnishd:exec
+    depends_on:
+      - nginx
+    networks: [magento]
+
+  db:
+    <<: *restart
+    image: mysql:8.4
+    command:
+      # Magento creates MySQL triggers; with binary logging on (the default) the
+      # magento user needs this or setup:install fails with error 1419.
+      - --log_bin_trust_function_creators=1
+      - --max_allowed_packet=64M
+      - --innodb_buffer_pool_size=1G
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-magento}
+      MYSQL_USER: ${MYSQL_USER:-magento}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-magento}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-root}"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    networks: [magento]
+
+  opensearch:
+    <<: *restart
+    image: opensearchproject/opensearch:3
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: ${OPENSEARCH_JAVA_OPTS:--Xms1g -Xmx1g}
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    networks: [magento]
+
+  # Valkey is the Redis-compatible cache Adobe lists for 2.4.8.
+  valkey:
+    <<: *restart
+    image: valkey/valkey:8.1-alpine
+    volumes:
+      - valkey-data:/data
+    networks: [magento]
+
+  rabbitmq:
+    <<: *restart
+    image: rabbitmq:4.3-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-magento}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-magento}
+    ports:
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+    networks: [magento]
+
+  # Runs Magento's cron (indexers, async bulk consumers, emails).
+  cron:
+    <<: *restart
+    image: magentov2/php:${PHP_VERSION:-8.3}
+    pull_policy: never # built by the php service
+    user: www-data
+    working_dir: /var/www/html
+    command: >
+      sh -c 'while true; do
+        if [ -f bin/magento ] && [ -f app/etc/env.php ]; then php bin/magento cron:run; fi;
+        sleep 60; done'
+    volumes:
+      - ./src:/var/www/html
+    depends_on:
+      - php
+    networks: [magento]
+
+networks:
+  magento:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+
+volumes:
+  db-data:
+  opensearch-data:
+  valkey-data:
+  rabbitmq-data:
+  composer-cache:
